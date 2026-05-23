@@ -1,17 +1,17 @@
 # 🎵 Music Migrator — Kugou ↔ QQ Music
 
 A Next.js web app that transfers playlist metadata between **Kugou Music** and **QQ Music**.  
-Built with Next.js 14, TypeScript, Tailwind CSS, and the `@s4p/music-api` SDK.
+No manual cookie hunting needed — just scan a QR code with your phone and go.
 
 ---
 
 ## Features
 
-- 🔄 **Bidirectional** — transfer Kugou → QQ Music or QQ Music → Kugou in one click  
-- 🎯 **Fuzzy matching** — Fuse.js re-ranks API search results by title + artist similarity  
-- 📊 **Live progress** — real-time polling shows per-track match status  
-- 🔌 **Swap-friendly adapters** — one file per platform; plug in any SDK without touching UI  
-- 🎛️ **Filter & inspect** — view matched / not-found / alternatives for every track  
+- 📱 **QR Code Login** — scan with your Kugou / QQ Music app, no passwords stored
+- 🔄 **Bidirectional** — transfer Kugou → QQ Music or QQ Music → Kugou in one click
+- 🎯 **Fuzzy matching** — finds the same song even if the title is slightly different
+- 📊 **Live progress** — real-time per-track match status while migrating
+- 🔒 **Per-user sessions** — each visitor has their own encrypted session, fully isolated
 
 ---
 
@@ -22,11 +22,11 @@ Built with Next.js 14, TypeScript, Tailwind CSS, and the `@s4p/music-api` SDK.
 cd music-migrator
 npm install
 
-# 2. Configure credentials
+# 2. Set up environment
 cp .env.example .env.local
-# → fill in KUGOU_COOKIE and QQ_COOKIE (see below)
+# → Only SESSION_SECRET is required (see below)
 
-# 3. Run in dev mode
+# 3. Run
 npm run dev
 # → open http://localhost:3000
 ```
@@ -35,18 +35,31 @@ npm run dev
 
 ## Environment Variables (`.env.local`)
 
-| Variable | Description |
-|---|---|
-| `KUGOU_COOKIE` | Cookie string from Kugou Music web (for user playlist read) |
-| `QQ_COOKIE` | Cookie string from QQ Music web |
-| `SEARCH_DELAY_MS` | Delay (ms) between search calls to avoid rate-limiting (default: 200) |
-| `HTTP_PROXY` | Optional proxy URL (e.g. `http://127.0.0.1:7890`) |
+Only **one variable is required** to run the app:
 
-**How to get your cookies:**
-1. Open the platform's website in Chrome/Edge
-2. Log in
-3. Open DevTools → Application → Cookies
-4. Copy the full cookie string for that domain
+| Variable | Required | Description |
+|---|---|---|
+| `SESSION_SECRET` | ✅ Yes | Random 32+ character string to encrypt user sessions |
+| `SEARCH_DELAY_MS` | No | Delay (ms) between search calls, default `200` |
+
+Generate a secure secret with:
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+> **No cookies needed!** Users log in by scanning a QR code inside the app.  
+> `KUGOU_COOKIE` / `QQ_COOKIE` are no longer required.
+
+---
+
+## How to Use
+
+1. Open the app → you land on the **Login** page
+2. Open your **Kugou Music app** on your phone → tap Scan → scan the left QR code
+3. Open your **QQ Music app** on your phone → tap Scan → scan the right QR code
+4. Both cards turn green ✅ → click **Start Migrating**
+5. Select a source playlist, name the new playlist, click **Start Migration**
+6. Watch the live progress — matched songs get added to a new playlist on the target platform
 
 ---
 
@@ -55,92 +68,89 @@ npm run dev
 ```
 src/
 ├── types/
-│   └── music.ts               ← All shared TypeScript types
+│   └── music.ts                   ← All shared TypeScript types + STATUS_LABELS
 │
 ├── lib/
+│   ├── auth/
+│   │   ├── kugou-qr.ts            ← Kugou QR login: generate → poll → session
+│   │   └── qq-qr.ts               ← QQ Music QR login: ptqrshow → ptqrlogin → session
+│   ├── session.ts                 ← iron-session config (encrypted cookie)
 │   ├── platforms/
-│   │   ├── base.ts            ← MusicPlatformClient interface
-│   │   ├── kugou.ts           ← Kugou adapter  ← EDIT THIS to plug in SDK
-│   │   ├── qq.ts              ← QQ Music adapter ← EDIT THIS to plug in SDK
-│   │   └── index.ts           ← Factory (getClient)
-│   ├── matcher.ts             ← Fuzzy matching logic (Fuse.js)
-│   └── migrator.ts            ← Job orchestrator + in-memory store
+│   │   ├── base.ts                ← MusicPlatformClient interface
+│   │   ├── kugou.ts               ← Kugou adapter  ← plug SDK here
+│   │   ├── qq.ts                  ← QQ Music adapter ← plug SDK here
+│   │   └── index.ts               ← getClient(platform, cookie) factory
+│   ├── matcher.ts                 ← Fuse.js fuzzy title+artist scoring
+│   └── migrator.ts                ← Async job pipeline + in-memory job store
 │
 ├── app/
-│   ├── page.tsx               ← Main UI (form + live progress + results)
-│   ├── layout.tsx
+│   ├── login/page.tsx             ← QR login page (two side-by-side cards)
+│   ├── page.tsx                   ← Main migration UI (auth-guarded)
 │   └── api/
-│       ├── playlists/route.ts ← GET /api/playlists?platform=...
-│       ├── tracks/route.ts    ← GET /api/tracks?platform=...&playlistId=...
-│       └── migrate/route.ts   ← POST /api/migrate  |  GET /api/migrate?id=...
+│       ├── auth/
+│       │   ├── kugou/qrcode/      ← GET  — generate Kugou QR image
+│       │   ├── kugou/poll/        ← GET  — poll Kugou scan + save session
+│       │   ├── qq/qrcode/         ← GET  — generate QQ Music QR image
+│       │   ├── qq/poll/           ← GET  — poll QQ scan + save session
+│       │   ├── status/            ← GET  — who is currently logged in
+│       │   └── logout/            ← POST — clear one or both sessions
+│       ├── playlists/             ← GET  — fetch user's playlists
+│       ├── tracks/                ← GET  — fetch tracks in a playlist
+│       └── migrate/               ← POST — start job | GET — poll job status
 │
 └── components/
-    ├── PlatformBadge.tsx
+    ├── QRLoginCard.tsx            ← QR display + auto-poll (2s interval)
     ├── PlaylistPicker.tsx
     ├── MigrationProgress.tsx
-    └── ResultsTable.tsx
+    ├── ResultsTable.tsx
+    └── PlatformBadge.tsx
 ```
 
 ---
 
 ## API Reference
 
-### `GET /api/playlists?platform=kugou|qq&userId=optional`
-Returns the user's playlists for a given platform.
+### Auth
 
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/auth/kugou/qrcode` | GET | Generate Kugou QR code image |
+| `/api/auth/kugou/poll?sign=xxx` | GET | Poll Kugou scan status |
+| `/api/auth/qq/qrcode` | GET | Generate QQ Music QR code image |
+| `/api/auth/qq/poll?qrsig=xxx` | GET | Poll QQ Music scan status |
+| `/api/auth/status` | GET | Returns `{ kugou: { loggedIn, nickname }, qq: { loggedIn, nickname } }` |
+| `/api/auth/logout?platform=all` | POST | Clear session (kugou / qq / all) |
+
+### Migration
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/api/playlists?platform=kugou` | GET | List user's playlists |
+| `/api/tracks?platform=qq&playlistId=xxx` | GET | List tracks in a playlist |
+| `/api/migrate` | POST | Start a migration job |
+| `/api/migrate?id=xxx` | GET | Poll job status |
+
+**POST `/api/migrate` body:**
 ```json
-{
-  "playlists": [
-    { "id": "12345", "name": "My Favorites", "trackCount": 128, "platform": "kugou" }
-  ]
-}
-```
-
-### `GET /api/tracks?platform=kugou|qq&playlistId=xxx`
-Returns all tracks in a playlist.
-
-### `POST /api/migrate`
-Starts an async migration job. Returns immediately with job ID.
-
-```json
-// Request
 {
   "sourcePlatform": "kugou",
   "targetPlatform": "qq",
   "sourcePlaylistId": "12345",
-  "targetPlaylistName": "My Favorites (imported)"
+  "targetPlaylistName": "My Playlist (imported)"
 }
-
-// Response 202
-{ "job": { "id": "uuid", "status": "fetching_source", ... } }
 ```
-
-### `GET /api/migrate?id=<jobId>`
-Poll job status. Status values: `fetching_source → matching → creating_playlist → completed | failed`
 
 ---
 
-## Plugging In Your SDK
+## Deploying to Vercel
 
-The adapter files are designed for easy replacement. Open `src/lib/platforms/kugou.ts` and find the `TODO` comments:
+1. Push this repo to GitHub (make sure `.gitignore` excludes `node_modules/`)
+2. Go to [vercel.com/new](https://vercel.com/new) → Import your repo → click **Deploy**
+3. In your project → **Settings → Environment Variables**, add:
+   - `SESSION_SECRET` = your 32-char random string
+4. **Redeploy** — your app is live at `https://your-app.vercel.app`
 
-```typescript
-// src/lib/platforms/kugou.ts
-
-async getUserPlaylists(userId?: string): Promise<Playlist[]> {
-  // TODO: Replace with real SDK call, e.g.:
-  const data = await yourSdk.getUserPlaylists(userId)
-  return data.map(p => ({ id: p.id, name: p.name, trackCount: p.count, platform: 'kugou' }))
-}
-
-async getPlaylistTracks(playlistId: string): Promise<Track[]> {
-  // TODO: Replace with real SDK call
-  const raw = await yourSdk.playlist('kugou', playlistId)
-  return raw.map(toTrack)  // toTrack normalises the shape
-}
-```
-
-The same pattern applies to `src/lib/platforms/qq.ts`.
+> No other environment variables are needed. Users log in via QR code inside the app.
 
 ---
 
@@ -151,7 +161,7 @@ The same pattern applies to `src/lib/platforms/qq.ts`.
 | Framework | Next.js 14 (App Router) |
 | Language | TypeScript |
 | Styling | Tailwind CSS |
+| Auth | QR Code login + iron-session (encrypted cookies) |
 | Music SDK | `@s4p/music-api` (swappable) |
 | Fuzzy Match | Fuse.js |
 | Icons | Lucide React |
-| IDs | uuid |
